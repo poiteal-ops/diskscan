@@ -10,6 +10,7 @@
 //! sortable list). The only thing it does to the disk is read folder listings;
 //! the right-click menu shows an item in File Explorer, where you act yourself.
 
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::io;
 use std::path::PathBuf;
@@ -30,6 +31,7 @@ use diskscan::filetype::{self, Group};
 use diskscan::scan::{self, Progress};
 use diskscan::tree::{Kind, NO_PARENT, NodeId, ROOT, Tree};
 use diskscan::treemap::{self, Tile};
+use diskscan::types::{self, TypeFilter, TypeStats};
 use diskscan::volume::{self, Drive};
 use diskscan::{human_bytes, thousands};
 
@@ -71,6 +73,38 @@ struct ScanJob {
     expected_bytes: Option<u64>,
 }
 
+/// The side panel's two views of the current folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideTab {
+    /// Pie and list of its direct children.
+    Contents,
+    /// Space by file type and extension, and the largest files below it.
+    Types,
+}
+
+/// How many of the largest files the Types tab lists.
+const LARGEST_FILES: usize = 25;
+/// How many extensions the Types tab lists.
+const TOP_EXTENSIONS: usize = 12;
+
+/// The Types tab's numbers, recomputed only when the folder, the tree or the
+/// highlight changes (at a drive's root that's a walk over every file).
+struct TypesCache {
+    folder: NodeId,
+    generation: u64,
+    filter: Option<TypeFilter>,
+    stats: TypeStats,
+}
+
+/// What the treemap's colours mean.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorBy {
+    /// File type (extension group), shaded per extension.
+    Type,
+    /// Which direct child of the current folder a file is in: the pie's and list's colours.
+    Folder,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortBy {
     Name,
@@ -78,12 +112,15 @@ enum SortBy {
     Files,
 }
 
-/// The treemap's tiles and mesh, rebuilt only when the folder, the area or
-/// the tree changes.
+/// The treemap's tiles and mesh. The tiles are laid out again only when the folder,
+/// the area or the tree changes; the mesh is also rebuilt when the colouring or the
+/// highlight changes.
 struct LayoutCache {
     folder: NodeId,
     rect: Rect,
     generation: u64,
+    color_by: ColorBy,
+    highlight: Option<TypeFilter>,
     tiles: Vec<Tile>,
     mesh: Arc<Mesh>,
 }
@@ -94,6 +131,10 @@ enum Action {
     Open(NodeId),
     Select(NodeId),
     ClearSelection,
+    /// Light up the files of one type or extension in the treemap (`None` clears it).
+    Highlight(Option<TypeFilter>),
+    /// Open the folder holding this file and select the file.
+    GoTo(NodeId),
     Up,
     Reveal(NodeId),
     CopyPath(NodeId),
@@ -115,6 +156,11 @@ struct App {
     current: NodeId,
     selected: Option<NodeId>,
     sort: (SortBy, bool), // column, descending
+    color_by: ColorBy,
+    side_tab: SideTab,
+    /// Files of this type stay lit in the treemap; the rest are dimmed.
+    highlight: Option<TypeFilter>,
+    types: Option<TypesCache>,
     layout: Option<LayoutCache>,
     /// The item a context menu on the treemap or pie was opened for.
     menu_target: Option<NodeId>,
@@ -136,6 +182,10 @@ impl App {
             current: ROOT,
             selected: None,
             sort: (SortBy::Size, true),
+            color_by: ColorBy::Folder,
+            side_tab: SideTab::Contents,
+            highlight: None,
+            types: None,
             layout: None,
             menu_target: None,
             scroll_list: false,
@@ -222,10 +272,16 @@ impl App {
                 }
                 self.tree = None;
                 self.layout = None;
+                self.types = None;
+                self.highlight = None;
                 self.selected = None;
                 self.current = ROOT;
                 self.message = None;
                 self.drives = volume::list_drives();
+                return;
+            }
+            Action::Highlight(filter) => {
+                self.highlight = filter;
                 return;
             }
             other => other,
@@ -243,6 +299,14 @@ impl App {
                 self.scroll_list = true;
             }
             Action::ClearSelection => self.selected = None,
+            Action::GoTo(id) => {
+                let parent = tree.node(id).parent;
+                if parent != NO_PARENT {
+                    self.current = parent;
+                    self.selected = Some(id);
+                    self.scroll_list = true;
+                }
+            }
             Action::Up => {
                 let parent = tree.node(self.current).parent;
                 if parent != NO_PARENT {
@@ -277,7 +341,7 @@ impl App {
                     });
                 }
             }
-            Action::StartScan(_) | Action::CancelScan | Action::NewScan => {}
+            Action::StartScan(_) | Action::CancelScan | Action::NewScan | Action::Highlight(_) => {}
         }
     }
 }
@@ -304,10 +368,15 @@ impl eframe::App for App {
                 if i.key_pressed(Key::Backspace) {
                     actions.push(Action::Up);
                 }
+                // Esc clears the selection first, then the highlight.
                 if i.key_pressed(Key::Escape) {
-                    actions.push(Action::ClearSelection);
+                    actions.push(if self.selected.is_some() { Action::ClearSelection } else { Action::Highlight(None) });
                 }
             });
+        }
+        // Actions change what's drawn, so draw once more to show their effect.
+        if !actions.is_empty() {
+            ctx.request_repaint();
         }
         for action in actions {
             self.apply(action, &ctx);
@@ -413,16 +482,60 @@ impl App {
 
         egui::Panel::top("nav").show(ui, |ui| nav_bar(ui, tree, current, self.scan.as_ref(), actions));
         egui::Panel::bottom("status").show(ui, |ui| status_bar(ui, tree, selected, self.message.as_deref()));
+        // The Types tab's numbers: only worked out while the tab is open.
+        if self.side_tab == SideTab::Types {
+            let fresh = self.types.as_ref().is_some_and(|c| {
+                c.folder == current && c.generation == self.generation && c.filter == self.highlight
+            });
+            if !fresh {
+                let stats = types::type_stats(tree, current, self.highlight.as_ref(), LARGEST_FILES);
+                self.types = Some(TypesCache {
+                    folder: current,
+                    generation: self.generation,
+                    filter: self.highlight.clone(),
+                    stats,
+                });
+            }
+        }
+
         egui::Panel::right("side").default_size(400.0).size_range(260.0..=800.0).show(ui, |ui| {
-            pie_ui(ui, tree, current, selected, &mut self.menu_target, actions);
+            ui.horizontal(|ui| {
+                let a = ui
+                    .selectable_value(&mut self.side_tab, SideTab::Contents, "Contents")
+                    .on_hover_text("This folder's biggest items");
+                let b = ui
+                    .selectable_value(&mut self.side_tab, SideTab::Types, "Types")
+                    .on_hover_text("Space by file type, and the largest files, in this folder and below");
+                if a.changed() || b.changed() {
+                    ui.ctx().request_repaint(); // the Types numbers are worked out next frame
+                }
+            });
             ui.separator();
-            let scroll = std::mem::take(&mut self.scroll_list);
-            list_ui(ui, tree, current, selected, &mut self.sort, scroll, actions);
+            match (self.side_tab, &self.types) {
+                (SideTab::Types, Some(cache)) => {
+                    types_ui(ui, tree, current, selected, &cache.stats, self.highlight.as_ref(), actions);
+                }
+                _ => {
+                    pie_ui(ui, tree, current, selected, &mut self.menu_target, actions);
+                    ui.separator();
+                    let scroll = std::mem::take(&mut self.scroll_list);
+                    list_ui(ui, tree, current, selected, &mut self.sort, scroll, actions);
+                }
+            }
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            let view = TreemapView { tree, current, selected, generation: self.generation };
+            let view = TreemapView {
+                tree,
+                current,
+                selected,
+                generation: self.generation,
+                color_by: self.color_by,
+                highlight: self.highlight.as_ref(),
+            };
+            // The legend's own panel grows to however many lines it wraps to.
+            egui::Panel::bottom("legend")
+                .show(ui, |ui| legend_ui(ui, &mut self.color_by, self.highlight.as_ref(), actions));
             treemap_ui(ui, &view, &mut self.layout, &mut self.menu_target, actions);
-            legend_ui(ui);
         });
     }
 }
@@ -506,16 +619,18 @@ fn status_bar(ui: &mut Ui, tree: &Tree, selected: Option<NodeId>, message: Optio
 const WARN: Color32 = Color32::from_rgb(230, 170, 70);
 const SELECTED: Color32 = Color32::from_rgb(255, 220, 60);
 
-/// Pie slices and list swatches: the top 8 items, then "Other".
+/// Pie slices, list swatches and folder-mode treemap: the top 8 items, then "Other".
+/// The same colour-blind-safe palette as the file types (see `filetype::Group::rgb`), in
+/// its validated order: neighbouring slices stay apart under colour blindness.
 const PIE: [Color32; 8] = [
-    Color32::from_rgb(90, 140, 240),
-    Color32::from_rgb(240, 150, 60),
-    Color32::from_rgb(70, 185, 130),
-    Color32::from_rgb(225, 95, 140),
-    Color32::from_rgb(160, 120, 240),
-    Color32::from_rgb(230, 200, 80),
-    Color32::from_rgb(70, 190, 215),
-    Color32::from_rgb(190, 120, 80),
+    Color32::from_rgb(0x33, 0x8c, 0xed), // blue
+    Color32::from_rgb(0xe7, 0x66, 0x24), // orange
+    Color32::from_rgb(0x00, 0xa8, 0x88), // aqua
+    Color32::from_rgb(0xd2, 0x8e, 0x05), // yellow
+    Color32::from_rgb(0xe2, 0x4d, 0x8b), // magenta
+    Color32::from_rgb(0x0a, 0xac, 0x23), // green
+    Color32::from_rgb(0x98, 0x87, 0xef), // violet
+    Color32::from_rgb(0xeb, 0x62, 0x63), // red
 ];
 const PIE_OTHER: Color32 = Color32::from_rgb(115, 118, 128);
 const PIE_SLICES: usize = 8;
@@ -538,6 +653,8 @@ struct TreemapView<'a> {
     current: NodeId,
     selected: Option<NodeId>,
     generation: u64,
+    color_by: ColorBy,
+    highlight: Option<&'a TypeFilter>,
 }
 
 fn to_tm(r: Rect) -> treemap::Rect {
@@ -560,18 +677,63 @@ fn add_quad(mesh: &mut Mesh, r: Rect, [tl, tr, br, bl]: [Color32; 4]) {
     mesh.add_triangle(i, i + 2, i + 3);
 }
 
-fn build_mesh(tree: &Tree, tiles: &[Tile]) -> Mesh {
+fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// The colour, in folder mode, of a direct child of the current folder: its pie slice's
+/// colour for the 8 biggest; otherwise a grey (the pie's "Other"), varied per item so
+/// neighbouring small items stay apart.
+fn child_color(index: Option<usize>, id: NodeId) -> Color32 {
+    match index {
+        Some(i) => PIE[i],
+        None => {
+            let c = PIE_OTHER;
+            rgb(filetype::vary([c.r(), c.g(), c.b()], filetype::hash(&id.to_string()), 0.0, 0.08))
+        }
+    }
+}
+
+fn build_mesh(tree: &Tree, tiles: &[Tile], current: NodeId, color_by: ColorBy, highlight: Option<&TypeFilter>) -> Mesh {
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(tiles.len() * 4);
     mesh.reserve_triangles(tiles.len() * 2);
+    // Folder mode: the pie's slot of each of the current folder's children.
+    let slots: HashMap<NodeId, usize> = tree
+        .node(current)
+        .children
+        .iter()
+        .filter(|&&c| tree.node(c).on_disk > 0)
+        .take(PIE_SLICES)
+        .enumerate()
+        .map(|(i, &c)| (c, i))
+        .collect();
+    // Tiles come parent first, so every tile after a depth-1 tile, until the next
+    // one, lies inside it.
+    let mut top = Color32::GRAY;
     for t in tiles {
         let r = to_egui(t.rect);
+        if t.depth == 1 {
+            top = child_color(slots.get(&t.node).copied(), t.node);
+        }
         if t.is_dir {
             // Folders: dark frames, a little lighter at each level.
             let c = Color32::from_gray(22 + 7 * t.depth.min(8) as u8);
             add_quad(&mut mesh, r, [c; 4]);
         } else {
-            let base = group_color(filetype::group_of(&tree.name(t.node)));
+            let name = tree.name(t.node);
+            let base = match color_by {
+                ColorBy::Type => rgb(filetype::file_rgb(&name)),
+                // The item's colour, a little lighter or darker per extension, so files
+                // of different types inside it still differ.
+                ColorBy::Folder => {
+                    let seed = filetype::hash(&filetype::extension(&name).unwrap_or_default());
+                    rgb(filetype::vary([top.r(), top.g(), top.b()], seed, 0.0, 0.07))
+                }
+            };
+            // Highlighting: files that don't match fade to near-black, a lightness
+            // difference that reads with any colour vision.
+            let base = if highlight.is_some_and(|f| !f.matches(&name)) { shade(base, 0.25) } else { base };
             // A hairline gap between files, where there's room for it.
             let r = if r.width() > 4.0 && r.height() > 4.0 { r.shrink(0.5) } else { r };
             add_quad(&mut mesh, r, [shade(base, 1.3), shade(base, 1.0), shade(base, 0.6), shade(base, 0.9)]);
@@ -588,15 +750,31 @@ fn treemap_ui(
     actions: &mut Vec<Action>,
 ) {
     let tree = view.tree;
-    let size = ui.available_size() - vec2(0.0, 28.0); // room for the legend
+    let size = ui.available_size();
     let (resp, painter) = ui.allocate_painter(size.max(vec2(50.0, 50.0)), Sense::click());
     let rect = resp.rect;
 
-    let stale = cache.as_ref().is_none_or(|c| c.folder != view.current || c.rect != rect || c.generation != view.generation);
-    if stale {
+    let layout_stale =
+        cache.as_ref().is_none_or(|c| c.folder != view.current || c.rect != rect || c.generation != view.generation);
+    if layout_stale {
         let tiles = treemap::layout_tree(tree, view.current, to_tm(rect), 2.0, 1.0);
-        let mesh = Arc::new(build_mesh(tree, &tiles));
-        *cache = Some(LayoutCache { folder: view.current, rect, generation: view.generation, tiles, mesh });
+        let mesh = Arc::new(build_mesh(tree, &tiles, view.current, view.color_by, view.highlight));
+        *cache = Some(LayoutCache {
+            folder: view.current,
+            rect,
+            generation: view.generation,
+            color_by: view.color_by,
+            highlight: view.highlight.cloned(),
+            tiles,
+            mesh,
+        });
+    } else if let Some(c) = cache.as_mut()
+        && (c.color_by != view.color_by || c.highlight.as_ref() != view.highlight)
+    {
+        // Same tiles, new colours: no need to lay out again.
+        c.mesh = Arc::new(build_mesh(tree, &c.tiles, view.current, view.color_by, view.highlight));
+        c.color_by = view.color_by;
+        c.highlight = view.highlight.cloned();
     }
     let Some(cache) = cache.as_ref() else { return };
     painter.add(Shape::Mesh(Arc::clone(&cache.mesh)));
@@ -650,14 +828,44 @@ fn treemap_ui(
     }
 }
 
-fn legend_ui(ui: &mut Ui) {
+fn legend_ui(ui: &mut Ui, color_by: &mut ColorBy, highlight: Option<&TypeFilter>, actions: &mut Vec<Action>) {
     ui.add_space(4.0);
+    if let Some(filter) = highlight {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Highlighting {}", filter.label())).strong());
+            if ui.small_button("Clear").on_hover_text("Or press Esc").clicked() {
+                actions.push(Action::Highlight(None));
+            }
+        });
+    }
     ui.horizontal_wrapped(|ui| {
-        for g in Group::ALL {
-            let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-            ui.painter().rect_filled(r, 2.0, group_color(g));
-            ui.label(RichText::new(g.label()).small());
-            ui.add_space(6.0);
+        ui.label(RichText::new("Colour by").small().weak());
+        ui.selectable_value(color_by, ColorBy::Type, RichText::new("Type").small())
+            .on_hover_text("Each file type has a colour; each extension a shade of it.");
+        ui.selectable_value(color_by, ColorBy::Folder, RichText::new("Folder").small())
+            .on_hover_text("Each item here has its pie and list colour; everything inside it shares that colour.");
+        ui.add_space(10.0);
+        match *color_by {
+            ColorBy::Type => {
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                for g in Group::ALL {
+                    // Start a new row when the whole entry won't fit, so a line break never
+                    // splits a swatch from its label or a label in two.
+                    let text = ui.painter().layout_no_wrap(g.label().to_owned(), font.clone(), Color32::WHITE);
+                    let needed = 12.0 + ui.spacing().item_spacing.x + text.size().x;
+                    if ui.available_width() < needed {
+                        ui.end_row();
+                    }
+                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, group_color(g));
+                    ui.add(egui::Label::new(RichText::new(g.label()).small()).wrap_mode(egui::TextWrapMode::Extend));
+                    ui.add_space(6.0);
+                }
+            }
+            ColorBy::Folder => {
+                ui.label(RichText::new("Colours match the pie and the list; grey: smaller items.").small());
+                ui.add_space(6.0);
+            }
         }
         ui.label(RichText::new("Dark frames: folders").small().weak())
             .on_hover_text("Double-click a folder to open it. Right-click any item to show it in File Explorer.");
@@ -720,6 +928,167 @@ fn item_menu(ui: &mut Ui, tree: &Tree, id: NodeId, actions: &mut Vec<Action>) {
     if ui.button("Copy path").clicked() {
         actions.push(Action::CopyPath(id));
     }
+}
+
+// ---------------------------------------------------------------- types tab
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(title).strong());
+    ui.add_space(2.0);
+}
+
+/// A row's background: the selection colour when it's the active one, a light
+/// wash when hovered.
+fn row_background(ui: &Ui, rect: Rect, resp: &egui::Response, active: bool) {
+    let v = ui.visuals();
+    if active {
+        ui.painter().rect_filled(rect, 3.0, v.selection.bg_fill);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 3.0, v.widgets.hovered.weak_bg_fill);
+    }
+}
+
+/// One labelled bar: the name, a bar scaled to the longest row, then size and share as
+/// text, so the colour is never the only way to read it.
+fn bar_row(ui: &mut Ui, label: &str, color: Color32, t: types::Total, whole: u64, longest: u64, lit: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    row_background(ui, rect, &resp, lit);
+    let painter = ui.painter();
+    let font = FontId::proportional(13.0);
+    let ink = ui.visuals().text_color();
+    let name_w = (width * 0.38).clamp(90.0, 190.0);
+    let value_w = 120.0;
+    painter
+        .with_clip_rect(Rect::from_min_size(rect.min, vec2(name_w - 6.0, rect.height())))
+        .text(rect.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, label, font.clone(), ink);
+    let track = Rect::from_min_max(
+        pos2(rect.left() + name_w, rect.top() + 5.0),
+        pos2(rect.right() - value_w, rect.bottom() - 5.0),
+    );
+    if track.width() > 4.0 && longest > 0 {
+        let w = (track.width() * t.bytes as f32 / longest as f32).max(2.0);
+        painter.rect_filled(Rect::from_min_size(track.min, vec2(w, track.height())), 2.0, color);
+    }
+    let value = format!("{}   {:.1}%", human_bytes(t.bytes), percent(t.bytes, whole));
+    painter.text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, value, font, ink);
+    resp
+}
+
+/// One of the largest files: colour swatch, name and size. Click selects it,
+/// double-click opens its folder, right-click offers Show in File Explorer.
+fn file_row(ui: &mut Ui, tree: &Tree, current: NodeId, id: NodeId, selected: Option<NodeId>, actions: &mut Vec<Action>) {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    row_background(ui, rect, &resp, selected == Some(id));
+    let name = tree.name(id);
+    let painter = ui.painter();
+    let font = FontId::proportional(13.0);
+    let ink = ui.visuals().text_color();
+    let swatch = Rect::from_center_size(rect.left_center() + vec2(11.0, 0.0), vec2(10.0, 10.0));
+    painter.rect_filled(swatch, 2.0, rgb(filetype::file_rgb(&name)));
+    let size_w = 80.0;
+    painter
+        .with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - size_w, rect.bottom())))
+        .text(rect.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, name.as_ref(), font.clone(), ink);
+    painter.text(
+        rect.right_center() - vec2(6.0, 0.0),
+        Align2::RIGHT_CENTER,
+        human_bytes(tree.node(id).on_disk),
+        font,
+        ink,
+    );
+    if resp.clicked() {
+        actions.push(Action::Select(id));
+    }
+    if resp.double_clicked() {
+        actions.push(Action::GoTo(id));
+    }
+    let resp = resp.on_hover_ui(|ui| {
+        item_tooltip(ui, tree, current, id);
+        ui.label(RichText::new("Double-click to open its folder").weak());
+    });
+    resp.context_menu(|ui| item_menu(ui, tree, id, actions));
+}
+
+/// The Types tab: space by type and by extension in this folder and below, and the
+/// largest files. Clicking a type or an extension lights its files up in the treemap
+/// and narrows the largest-files list to it.
+fn types_ui(
+    ui: &mut Ui,
+    tree: &Tree,
+    current: NodeId,
+    selected: Option<NodeId>,
+    stats: &TypeStats,
+    highlight: Option<&TypeFilter>,
+    actions: &mut Vec<Action>,
+) {
+    let whole = stats.total.bytes;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} in {} files, in this folder and below (hard-linked files counted once)",
+                human_bytes(whole),
+                thousands(stats.total.files)
+            ))
+            .weak(),
+        );
+        if stats.total.files == 0 {
+            ui.add_space(8.0);
+            ui.weak("No files here.");
+            return;
+        }
+
+        section(ui, "By type");
+        let mut groups: Vec<Group> =
+            Group::ALL.iter().copied().filter(|&g| stats.groups[g as usize].files > 0).collect();
+        groups.sort_by_key(|&g| std::cmp::Reverse(stats.groups[g as usize].bytes));
+        let longest = groups.first().map_or(0, |&g| stats.groups[g as usize].bytes);
+        for g in groups {
+            let t = stats.groups[g as usize];
+            let filter = TypeFilter::Group(g);
+            let lit = highlight == Some(&filter);
+            let resp = bar_row(ui, g.label(), group_color(g), t, whole, longest, lit).on_hover_text(format!(
+                "{} files. Click to light them up in the treemap{}.",
+                thousands(t.files),
+                if lit { " (click again to clear)" } else { "" }
+            ));
+            if resp.clicked() {
+                actions.push(Action::Highlight(if lit { None } else { Some(filter) }));
+            }
+        }
+
+        section(ui, "Top extensions");
+        let longest = stats.exts.first().map_or(0, |e| e.1.bytes);
+        for (ext, t) in stats.exts.iter().take(TOP_EXTENSIONS) {
+            let filter = TypeFilter::Ext(ext.clone());
+            let lit = highlight == Some(&filter);
+            let label = types::ext_label(ext.as_deref());
+            // The same shade the treemap gives this extension.
+            let color = rgb(filetype::file_rgb(&format!("x.{}", ext.as_deref().unwrap_or(""))));
+            let group = ext.as_deref().map_or(Group::Other, filetype::group_of_ext);
+            let resp = bar_row(ui, &label, color, *t, whole, longest, lit)
+                .on_hover_text(format!("{} · {} files. Click to light them up.", group.label(), thousands(t.files)));
+            if resp.clicked() {
+                actions.push(Action::Highlight(if lit { None } else { Some(filter) }));
+            }
+        }
+        if stats.exts.len() > TOP_EXTENSIONS {
+            ui.weak(format!("and {} more extensions", thousands((stats.exts.len() - TOP_EXTENSIONS) as u64)));
+        }
+
+        match highlight {
+            Some(f) => section(ui, &format!("Largest files: {}", f.label())),
+            None => section(ui, "Largest files"),
+        }
+        if stats.largest.is_empty() {
+            ui.weak("None here.");
+        }
+        for &id in &stats.largest {
+            file_row(ui, tree, current, id, selected, actions);
+        }
+    });
 }
 
 // ---------------------------------------------------------------- pie
@@ -824,7 +1193,7 @@ fn pie_ui(
         let pct = percent(bytes, total);
         if pct >= 6.0 {
             let at = center + radius * 0.68 * Vec2::angled((a0 + a1) / 2.0);
-            painter.text(at, Align2::CENTER_CENTER, format!("{pct:.0}%"), FontId::proportional(13.0), Color32::BLACK);
+            painter.text(at, Align2::CENTER_CENTER, format!("{pct:.0}%"), FontId::proportional(13.0), Color32::WHITE);
         }
     }
 

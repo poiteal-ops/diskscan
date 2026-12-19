@@ -15,6 +15,7 @@ pub mod ntfs;
 pub mod scan;
 pub mod tree;
 pub mod treemap;
+pub mod types;
 pub mod volume;
 
 use std::ffi::OsStr;

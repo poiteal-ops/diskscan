@@ -4,6 +4,37 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A Types tab beside the pie and list: labelled bars of space by file type and by
+  extension in the current folder and below, and its 25 largest files. Clicking a type or
+  an extension lights its files up in the treemap (the rest dim) and narrows the
+  largest-files list to it.
+- "Colour by: Folder | Type" under the treemap. Folder, the new default, gives each of the
+  8 biggest items its pie and list colour, so the map stays varied whatever the files are.
+- In Type mode, each extension gets its own shade of its type's colour, and extensions no
+  type knows get a muted tint instead of flat grey.
+- A "Game data" type (`.pak`, `.vpk`, `.bundle`, `.uasset` and similar), and many more known
+  extensions (Windows system files, logs, backups, virtual disks, camera raw formats).
+- Screenshots in the README.
+- Release exes are now built by GitHub Actions (`.github/workflows/release.yml`), ready for
+  code signing through the SignPath Foundation once approved. `release.ps1 -Publish` now
+  only pushes the tag; the workflow builds and publishes. A "Code signing policy" section
+  in the README.
+- Version information in the exes (Properties > Details: product name, version, copyright).
+- `scripts\release.ps1`, which builds a release exe without the builder's local paths,
+  checks it, and can tag and publish the GitHub release. See "Releasing" in the README.
+
+### Changed
+
+- A new colour palette, checked for red-green and blue-yellow colour blindness, used by the
+  treemap, the pie and the list alike. The old one had pairs that were hard to tell apart
+  even with full colour vision.
+- Video and audio share one type ("Video, audio"), to keep the number of colours at 8.
+- The legend wraps whole entries onto a new line instead of clipping or splitting them.
+
 ## [0.2.0] - 2026-12-19
 
 First public release. Adds the desktop app.
@@ -54,4 +85,5 @@ Command-line tool only. Not released separately; its code is included in 0.2.0.
 - `diskscan --audit [ROOT] [JSON_OUT]`: space on disk from directory listings, hard links
   counted once, and space that a listing can't see (metadata and denied folders).
 
+[Unreleased]: https://github.com/poiteal-ops/diskscan/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/poiteal-ops/diskscan/releases/tag/v0.2.0

@@ -48,3 +48,6 @@ disallowed_methods = "deny"
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[build-dependencies]
+winresource = "0.1.34"

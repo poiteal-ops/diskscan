@@ -7,6 +7,10 @@ drill down folder by folder and jump to anything in File Explorer.
 It never deletes, moves or changes anything. When you find something to remove, you
 remove it yourself in File Explorer, then rescan just that folder.
 
+![diskscan showing C:\Windows: a treemap in which each top-level folder has its own colour, a pie chart of the eight biggest folders and a sortable list](project-docs/screenshots/explorer.png)
+
+![The System32 folder selected: outlined in the treemap, pulled out of the pie, highlighted in the list, with the right-click menu offering Show in File Explorer and Copy path](project-docs/screenshots/selection-menu.png)
+
 ## Features
 
 - **Drive picker**: every drive with its label, size, used and free space, plus
@@ -15,11 +19,22 @@ remove it yourself in File Explorer, then rescan just that folder.
   about 760,000 files scans in 2–3 seconds once Windows has cached it. A progress screen
   shows live counts, and you can cancel at any time.
 - **Treemap** of the current folder. Every file is a rectangle sized by its space on
-  disk, nested inside its folders and coloured by file type: video, audio, images,
-  archives, models, code, executables, documents.
+  disk, nested inside its folders. Two colourings, switched under the treemap:
+  - **Folder** (the default): each of the 8 biggest items has its own colour, the same
+    as its pie slice and list row, and everything inside it shares that colour.
+  - **Type**: programs, video and audio, archives, images, documents, code, data, game
+    data and other. Each extension is a lighter or darker shade of its type's colour.
+- **Colour-blind-friendly palette**: the 8 colours were checked for red-green and
+  blue-yellow colour blindness against the app's dark background.
 - **Pie chart** of the current folder's 8 biggest items, plus "Other".
 - **Sortable list** with size, % of the folder, file count and notes (hard link,
   unreadable, link).
+- **Types tab** (next to *Contents*, above the pie): for the current folder and everything
+  below it, labelled bars of space by type (programs, video and audio, archives…) and by
+  extension, with sizes and percentages, plus the 25 largest files. Click a type or an
+  extension to light up its files in the treemap and list only its largest files. For
+  example, click *Video, audio* to find your biggest videos. Double-click a file to open its
+  folder.
 - **Linked selection**: click an item in any view and the other two highlight it.
 - **Navigation**: double-click a folder to open it. The breadcrumb, the **Up** button
   and **Backspace** go back up.
@@ -88,7 +103,9 @@ anywhere: it's a single file with no dependencies.
 | Select an item | Click it in the treemap, the pie or the list |
 | Open a folder | Double-click it in the treemap or the list, or click its pie slice |
 | Go up a level | **Backspace**, the **↑ Up** button, or a part of the breadcrumb |
-| Clear the selection | **Esc** |
+| Clear the selection, then the highlight | **Esc** |
+| See space by type, or the largest files | The **Types** tab above the pie |
+| Light up one type or extension | Click its bar in the Types tab (click again to clear) |
 | Show an item in File Explorer | Right-click → *Show in File Explorer* |
 | Sort the list | Click a column header (click again to reverse) |
 | Refresh after cleaning up | *Rescan this folder* |
@@ -149,6 +166,55 @@ cargo clippy --all-targets   # lints, including the banned-function check
 
 `cargo build` alone does **not** run the banned-function check; `cargo clippy` does.
 Run it before every commit.
+
+### Releasing
+
+A plain `cargo build --release` embeds the builder's local paths, including the Windows
+user name, in the exe, in panic messages and the debug-file path. Build published copies
+with the release script instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1            # build and check only
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Publish   # then tag and release
+```
+
+Without `-Publish`, it runs clippy and the tests, then builds `diskscan-gui.exe` in
+`target\dist` with local paths rewritten. It scans the exe to confirm no local paths are
+left, launches it once to check that a window opens, and writes the exe, its SHA-256 and
+release notes (taken from `CHANGELOG.md`) to `target\dist\assets\v<version>\`. Nothing
+leaves your machine.
+
+`-Publish` first checks that there are no uncommitted changes, that the commit is pushed,
+that the tag `v<version>` is new and that `CHANGELOG.md` has a dated section for the
+version. Then it asks for confirmation and pushes the tag. That starts the
+[release workflow](.github/workflows/release.yml) on GitHub, which runs the same checks,
+builds the exe, has it signed (see *Code signing policy* below) and creates the GitHub
+release. Release exes are never built on a developer's machine. The version comes from
+`Cargo.toml`.
+
+To check any exe before sharing it: `scripts\release.ps1 -Check path\to\file.exe`.
+
+## Code signing policy
+
+Release exes are built by GitHub Actions from this repository's source, by the
+[release workflow](.github/workflows/release.yml), never on a developer's machine. Anyone
+can see exactly which commit and steps produced each release.
+
+**Signing status:** diskscan has applied to the SignPath Foundation's free code signing
+program for open-source projects. Until that's approved, releases are **unsigned**, and each
+release has a SHA-256 checksum file attached.
+
+**Team roles:**
+- Committers and reviewers: [poiteal-ops](https://github.com/poiteal-ops), the owner.
+  Contributions from anyone else are reviewed before they're merged.
+- Approvers: [poiteal-ops](https://github.com/poiteal-ops) approves every signing request
+  by hand.
+
+**Privacy:** This program will not transfer any information to other networked systems
+unless specifically requested by the user or the person installing or operating it. In fact
+diskscan makes no network connections at all. It reads folder listings, writes a JSON file
+only when you export one, and the only program it ever starts is File Explorer, when you
+ask for it.
 
 ## License
 

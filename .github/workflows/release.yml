@@ -1,0 +1,122 @@
+# Builds the release exe on GitHub, has it code-signed through SignPath (once set up),
+# and publishes the GitHub release.
+#
+# Runs when a version tag (v*) is pushed, e.g. by `scripts\release.ps1 -Publish`.
+# Can also be started by hand (Actions > release > Run workflow) for a test build: that
+# only uploads the unsigned exe as a workflow artifact, and publishes nothing.
+#
+# Code signing switches on when the repository variable SIGNPATH_ENABLED is "true". It
+# also needs the variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG and
+# SIGNPATH_SIGNING_POLICY_SLUG, and the secret SIGNPATH_API_TOKEN (never in this file).
+#
+# Third-party actions are pinned to a commit, so a moved tag can't change what runs.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write # create the GitHub release
+      actions: read # SignPath downloads the unsigned artifact
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy
+          rustc --version
+
+      # Lints (including the banned-function check), tests, release build, scan for
+      # local paths, and the release notes from CHANGELOG.md.
+      - name: Build and check
+        id: build
+        shell: pwsh
+        run: ./scripts/release.ps1 -SkipLaunchTest
+
+      - name: Tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          PUSHED_TAG: ${{ github.ref_name }}
+          CARGO_TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          if ($env:PUSHED_TAG -ne $env:CARGO_TAG) {
+            throw "Pushed tag $env:PUSHED_TAG doesn't match Cargo.toml's version ($env:CARGO_TAG)."
+          }
+
+      - name: Upload unsigned exe
+        id: upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.build.outputs.assets }}/diskscan-gui.exe
+          archive: false
+          if-no-files-found: error
+
+      # Waits until a project approver approves the request in SignPath (every release
+      # needs a manual approval), then downloads the signed exe.
+      - name: Sign with SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          skip-decompress: true
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      # Use the signed exe if there is one (and check its signature), then write the
+      # checksum of the exe that will actually be published.
+      - name: Final exe and checksum
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          ASSETS: ${{ steps.build.outputs.assets }}
+        run: |
+          $exe = Join-Path $env:ASSETS 'diskscan-gui.exe'
+          $signed = Get-ChildItem signed -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($signed) {
+            Copy-Item $signed.FullName $exe -Force
+            $sig = Get-AuthenticodeSignature $exe
+            if ($sig.Status -ne 'Valid') { throw "Signature is not valid: $($sig.Status) $($sig.StatusMessage)" }
+            Write-Host "Signed by: $($sig.SignerCertificate.Subject)"
+          } else {
+            Write-Host 'Publishing unsigned (code signing not enabled).'
+          }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $env:ASSETS 'diskscan-gui.exe.sha256'), "$hash *diskscan-gui.exe`n")
+          Write-Host "SHA-256 $hash"
+
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          VERSION: ${{ steps.build.outputs.version }}
+          ASSETS: ${{ steps.build.outputs.assets }}
+        run: |
+          gh release create $env:TAG `
+            (Join-Path $env:ASSETS 'diskscan-gui.exe') `
+            (Join-Path $env:ASSETS 'diskscan-gui.exe.sha256') `
+            --repo $env:GITHUB_REPOSITORY --title "diskscan $env:VERSION" `
+            --notes-file (Join-Path $env:ASSETS 'notes.md') --verify-tag
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
