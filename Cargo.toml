@@ -1,0 +1,50 @@
+[package]
+name = "diskscan"
+version = "0.2.0"
+edition = "2024"
+description = "Fast, read-only disk usage explorer for Windows: treemap, pie chart and sortable list"
+license = "MIT"
+repository = "https://github.com/poiteal-ops/diskscan"
+readme = "README.md"
+keywords = ["disk-usage", "treemap", "windows", "egui"]
+categories = ["command-line-utilities", "filesystem"]
+# Not published to crates.io (Windows-only binaries); this stops an accidental `cargo publish`.
+publish = false
+default-run = "diskscan-gui"
+
+[lib]
+name = "diskscan"
+path = "src/lib.rs"
+
+[[bin]]
+name = "diskscan"
+path = "src/bin/diskscan.rs"
+
+[[bin]]
+name = "diskscan-gui"
+path = "src/bin/diskscan-gui.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
+egui_extras = "0.38.1"
+rfd = "0.18.0"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.clippy]
+# clippy.toml lists the forbidden calls (delete, rename, write, process launch).
+disallowed_methods = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

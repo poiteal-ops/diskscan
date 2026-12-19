@@ -1,0 +1,8 @@
+/target
+
+# personal dev docs -- gitignore-hygiene
+/docs/
+
+# scan output (folder names and sizes of the scanned drive)
+/diskscan.json
+/diskscan-audit.json

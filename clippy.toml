@@ -1,0 +1,41 @@
+# diskscan never deletes, renames, moves or writes anything, and launches no
+# program except File Explorer. These calls are lint errors everywhere
+# (`disallowed_methods = "deny"` in Cargo.toml). The few allowed uses carry a
+# local #[allow] with a comment:
+#   export::write_json       the one file write (a JSON export, .json names only)
+#   ntfs::open_dir           the one CreateFileW, with FILE_LIST_DIRECTORY access only
+#   actions.rs               the one ShellExecuteW and SHOpenFolderAndSelectItems
+# allow-invalid: functions the enabled windows-sys features don't compile (so they
+# can't be called today); kept so they stay forbidden if a feature is added.
+disallowed-methods = [
+    { path = "std::fs::remove_file", reason = "diskscan never deletes anything" },
+    { path = "std::fs::remove_dir", reason = "diskscan never deletes anything" },
+    { path = "std::fs::remove_dir_all", reason = "diskscan never deletes anything" },
+    { path = "std::fs::rename", reason = "diskscan never moves or renames anything" },
+    { path = "std::fs::copy", reason = "diskscan never writes files" },
+    { path = "std::fs::write", reason = "the only write is export::write_json" },
+    { path = "std::fs::create_dir", reason = "diskscan never writes to disk" },
+    { path = "std::fs::create_dir_all", reason = "diskscan never writes to disk" },
+    { path = "std::fs::hard_link", reason = "diskscan never writes to disk" },
+    { path = "std::fs::set_permissions", reason = "diskscan never changes anything" },
+    { path = "std::fs::File::create", reason = "diskscan never writes files" },
+    { path = "std::fs::File::create_new", reason = "diskscan never writes files" },
+    { path = "std::fs::OpenOptions::new", reason = "diskscan never opens files; directories are listed in ntfs.rs" },
+    { path = "std::fs::File::open", reason = "diskscan never opens file contents" },
+    { path = "std::os::windows::fs::symlink_file", reason = "diskscan never writes to disk" },
+    { path = "std::os::windows::fs::symlink_dir", reason = "diskscan never writes to disk" },
+    { path = "std::process::Command::new", reason = "the only program launched is File Explorer, from actions.rs" },
+    { path = "windows_sys::Win32::Storage::FileSystem::CreateFileW", reason = "only ntfs::open_dir opens anything, for listing" },
+    { path = "windows_sys::Win32::Storage::FileSystem::DeleteFileW", reason = "diskscan never deletes anything" },
+    { path = "windows_sys::Win32::Storage::FileSystem::RemoveDirectoryW", reason = "diskscan never deletes anything" },
+    { path = "windows_sys::Win32::Storage::FileSystem::MoveFileW", reason = "diskscan never moves anything" },
+    { path = "windows_sys::Win32::Storage::FileSystem::MoveFileExW", reason = "diskscan never moves anything" },
+    { path = "windows_sys::Win32::Storage::FileSystem::CopyFileW", reason = "diskscan never writes files" },
+    { path = "windows_sys::Win32::Storage::FileSystem::WriteFile", reason = "diskscan never writes files", allow-invalid = true },
+    { path = "windows_sys::Win32::Storage::FileSystem::SetFileAttributesW", reason = "diskscan never changes anything" },
+    { path = "windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle", reason = "diskscan never changes anything" },
+    { path = "windows_sys::Win32::UI::Shell::ShellExecuteW", reason = "the only launch is actions.rs" },
+    { path = "windows_sys::Win32::UI::Shell::ShellExecuteExW", reason = "the only launch is actions.rs", allow-invalid = true },
+    { path = "windows_sys::Win32::UI::Shell::SHFileOperationW", reason = "diskscan never deletes or moves anything" },
+    { path = "windows_sys::Win32::UI::Shell::SHOpenFolderAndSelectItems", reason = "the only shell call is actions.rs" },
+]
