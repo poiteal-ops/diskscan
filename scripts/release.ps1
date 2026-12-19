@@ -118,7 +118,9 @@ function Assert-NoPrivatePaths([string]$File) {
 }
 
 # ------------------------------------------------------------------ -Check: scan only
-if ($Check) {
+if ($PSBoundParameters.ContainsKey('Check')) {
+    # An empty -Check is a mistake (e.g. an unset variable), not a request for a full build.
+    if (-not $Check) { throw '-Check needs the path of an exe to scan.' }
     $file = (Resolve-Path $Check).Path
     $found = @(Find-PrivatePaths $file)
     if ($found.Count -gt 0) {

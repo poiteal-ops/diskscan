@@ -6,6 +6,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
+Adds a Types tab, two treemap colourings with a colour-blind-safe palette, and release
+exes built by GitHub Actions.
+
 ### Added
 
 - A Types tab beside the pie and list: labelled bars of space by file type and by
@@ -85,5 +90,6 @@ Command-line tool only. Not released separately; its code is included in 0.2.0.
 - `diskscan --audit [ROOT] [JSON_OUT]`: space on disk from directory listings, hard links
   counted once, and space that a listing can't see (metadata and denied folders).
 
-[Unreleased]: https://github.com/poiteal-ops/diskscan/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/poiteal-ops/diskscan/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/poiteal-ops/diskscan/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/poiteal-ops/diskscan/releases/tag/v0.2.0
